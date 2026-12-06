@@ -7,22 +7,16 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+    getGenerationAlgorithm,
+    mergeGenerationTypes,
+    normalizeGenerationType,
+} from "@/lib/generation-algorithms";
 
 const CONFIRMATION_PHRASE = "delete my data";
 
-function normalizeGenerationType(value) {
-    return typeof value === "string"
-        ? value.trim().toLowerCase().replace(/[-_]+/g, " ")
-        : "";
-}
-
 function getGenerationTypeLabel(type) {
-    if (normalizeGenerationType(type.name) === "random walk"
-        || normalizeGenerationType(type.id) === "random walk") {
-        return "Random Walk";
-    }
-
-    return type.name ?? type.id;
+    return getGenerationAlgorithm(type.id, type)?.name ?? type.name ?? type.id;
 }
 
 function GenerationTypeCard({ projectLoaded, projectGenerationType, onTypeChange, onConfirmTypeChange }) {
@@ -66,17 +60,17 @@ function GenerationTypeCard({ projectLoaded, projectGenerationType, onTypeChange
         async function loadGenerationTypes() {
             try {
                 const snapshot = await getDocs(collection(db, "generation"));
-                const types = snapshot.docs.map((generationType) => ({
+                const storedTypes = snapshot.docs.map((generationType) => ({
                     id: generationType.id,
                     ...generationType.data(),
                 }));
 
                 if (active) {
-                    setGenerationTypes(types);
+                    setGenerationTypes(mergeGenerationTypes(storedTypes));
                 }
             } catch {
                 if (active) {
-                    setGenerationTypes([]);
+                    setGenerationTypes(mergeGenerationTypes([]));
                     setLoadError(true);
                 }
             }
@@ -96,6 +90,7 @@ function GenerationTypeCard({ projectLoaded, projectGenerationType, onTypeChange
             ? generationTypes.find((type) => (
                 normalizeGenerationType(type.id) === storedType
                 || normalizeGenerationType(type.name) === storedType
+                || normalizeGenerationType(getGenerationTypeLabel(type)) === storedType
             ))
             : null;
 
@@ -142,7 +137,7 @@ function GenerationTypeCard({ projectLoaded, projectGenerationType, onTypeChange
                             <>
                                 <option value="">Select a generation type</option>
                                 {generationTypes.map((type) => (
-                                    <option key={type.id} value={type.id}>{type.name ?? type.id}</option>
+                                    <option key={type.id} value={type.id}>{getGenerationTypeLabel(type)}</option>
                                 ))}
                             </>
                         )}

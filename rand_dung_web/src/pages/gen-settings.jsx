@@ -3,80 +3,46 @@ import { Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
 import { AlertCircle, Grid3X3, LoaderCircle, Play } from "lucide-react";
 import { auth, db } from "@/App.jsx";
-import { RandomWalkSettings } from "@/components/random-walk-settings";
+import { GenerationAlgorithmSettings } from "@/components/generation-algorithm-settings";
 import { DungeonMapPreview } from "@/components/dungeon-map-preview";
 import { RequireVerifiedUser } from "@/components/require-verified-user";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getGenerationAlgorithm, normalizeGenerationType } from "@/lib/generation-algorithms";
 
-const RANDOM_WALK_API_URL = "https://random-world-gen.onrender.com";
+const GENERATOR_API_URL = "https://random-world-gen.onrender.com";
 
-function normalizeGenerationType(value) {
-    return typeof value === "string"
-        ? value.trim().toLowerCase().replace(/[-_]+/g, " ")
-        : "";
-}
-
-const GENERATION_SETTINGS_COMPONENTS = {
-    "random walk": RandomWalkSettings,
-};
-
-const RANDOM_WALK_SETTING_LIMITS = {
-    grid_width: { min: 2, max: 200 },
-    grid_height: { min: 2, max: 200 },
-    max_tunnels: { min: 1, max: 500 },
-    max_tunnel_length: { min: 1, max: 200 },
-};
-
-const EMPTY_RANDOM_WALK_SETTINGS = {
-    grid_width: "",
-    grid_height: "",
-    max_tunnels: "",
-    max_tunnel_length: "",
-};
-
-function getSettingsComponent(generationTypeId, generationType) {
-    const normalizedId = normalizeGenerationType(generationTypeId);
-    const normalizedName = normalizeGenerationType(generationType?.name);
-
-    return GENERATION_SETTINGS_COMPONENTS[normalizedId]
-        ?? GENERATION_SETTINGS_COMPONENTS[normalizedName]
-        ?? null;
-}
-
-function isRandomWalkGeneration(generationTypeId, generationType) {
-    return normalizeGenerationType(generationTypeId) === "random walk"
-        || normalizeGenerationType(generationType?.name) === "random walk";
-}
-
-function getRandomWalkSettingsValues(data = {}) {
+function getSettingsValues(algorithm, data = {}) {
     return Object.fromEntries(
-        Object.keys(EMPTY_RANDOM_WALK_SETTINGS).map((key) => [
-            key,
-            data[key] === null || data[key] === undefined ? "" : String(data[key]),
+        algorithm.fields.map(({ name, defaultValue }) => [
+            name,
+            data[name] === null || data[name] === undefined
+                ? String(defaultValue)
+                : String(data[name]),
         ]),
     );
 }
 
-function parseRandomWalkSettings(values) {
+function parseSettings(algorithm, values) {
     return Object.fromEntries(
-        Object.keys(RANDOM_WALK_SETTING_LIMITS).map((key) => [key, Number(values[key])]),
+        algorithm.fields.map(({ name }) => [name, Number(values[name])]),
     );
 }
 
-function isValidRandomWalkSettings(values) {
-    return Object.entries(RANDOM_WALK_SETTING_LIMITS).every(([key, { min, max }]) => {
-        const value = values[key];
-        return value.trim() !== ""
+function isValidSettings(algorithm, values) {
+    return algorithm.fields.every(({ name, min, max }) => {
+        const value = values[name];
+        return typeof value === "string"
+            && value.trim() !== ""
             && Number.isSafeInteger(Number(value))
             && Number(value) >= min
             && Number(value) <= max;
     });
 }
 
-function isValidRandomWalkResponse(data, expectedSettings) {
+function isValidGeneratorResponse(data, algorithm, expectedSettings) {
     if (!data || typeof data !== "object" || Array.isArray(data)
-        || data.algorithm !== "random_walk"
+        || data.algorithm !== algorithm.id
         || !Number.isSafeInteger(data.seed)
         || data.seed < 0
         || data.seed > 2_147_483_647) {
@@ -100,7 +66,7 @@ function isValidRandomWalkResponse(data, expectedSettings) {
 function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
     const [projectState, setProjectState] = useState({ status: "loading" });
     const [generationState, setGenerationState] = useState({ status: "loading" });
-    const [randomWalkSettings, setRandomWalkSettings] = useState(EMPTY_RANDOM_WALK_SETTINGS);
+    const [generationSettings, setGenerationSettings] = useState({});
     const [settingsLoadStatus, setSettingsLoadStatus] = useState("loading");
     const [settingsSaveStatus, setSettingsSaveStatus] = useState("idle");
     const [algorithmTestState, setAlgorithmTestState] = useState({ status: "idle" });
@@ -151,20 +117,50 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
 
             try {
                 const snapshot = await getDocs(collection(db, "generation"));
-                const generationType = snapshot.docs.find((generationDoc) =>
-                    generationDoc.id === generationTypeId || generationDoc.data().name === generationTypeId);
+                const generationTypeDocument = snapshot.docs.find((generationDoc) => {
+                    const data = generationDoc.data();
+                    return generationDoc.id === generationTypeId
+                        || normalizeGenerationType(data.name) === normalizeGenerationType(generationTypeId);
+                });
 
                 if (active) {
-                    setGenerationState(generationType
+                    if (generationTypeDocument) {
+                        setGenerationState({
+                            status: "found",
+                            id: generationTypeDocument.id,
+                            generationType: generationTypeDocument.data(),
+                        });
+                        return;
+                    }
+
+                    const builtInAlgorithm = getGenerationAlgorithm(generationTypeId);
+                    setGenerationState(builtInAlgorithm
                         ? {
                             status: "found",
-                            id: generationType.id,
-                            generationType: generationType.data(),
+                            id: builtInAlgorithm.id,
+                            generationType: {
+                                name: builtInAlgorithm.name,
+                                description: builtInAlgorithm.description,
+                                algorithm: builtInAlgorithm.id,
+                            },
                         }
                         : { status: "not-found" });
                 }
             } catch {
-                if (active) setGenerationState({ status: "error" });
+                if (active) {
+                    const builtInAlgorithm = getGenerationAlgorithm(generationTypeId);
+                    setGenerationState(builtInAlgorithm
+                        ? {
+                            status: "found",
+                            id: builtInAlgorithm.id,
+                            generationType: {
+                                name: builtInAlgorithm.name,
+                                description: builtInAlgorithm.description,
+                                algorithm: builtInAlgorithm.id,
+                            },
+                        }
+                        : { status: "error" });
+                }
             }
         }
 
@@ -175,15 +171,17 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
     }, [projectState, selectedGenerationTypeId]);
 
     useEffect(() => {
-        if (generationState.status !== "found"
-            || !isRandomWalkGeneration(generationState.id, generationState.generationType)) {
+        const algorithm = generationState.status === "found"
+            ? getGenerationAlgorithm(generationState.id, generationState.generationType)
+            : null;
+        if (!algorithm) {
             return undefined;
         }
 
         let active = true;
         setSettingsLoadStatus("loading");
 
-        async function loadRandomWalkSettings() {
+        async function loadGenerationSettings() {
             try {
                 const uid = auth.currentUser?.uid;
                 if (!uid) throw new Error("No signed-in user");
@@ -194,7 +192,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
                 const settings = settingsSnapshot.exists() ? settingsSnapshot.data() : {};
 
                 if (active) {
-                    setRandomWalkSettings(getRandomWalkSettingsValues(settings));
+                    setGenerationSettings(getSettingsValues(algorithm, settings));
                     setSettingsLoadStatus("loaded");
                     setSettingsSaveStatus("idle");
                 }
@@ -203,17 +201,23 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
             }
         }
 
-        loadRandomWalkSettings();
+        loadGenerationSettings();
         return () => {
             active = false;
         };
     }, [generationState, projectName]);
 
-    const randomWalkSettingsValid = isValidRandomWalkSettings(randomWalkSettings);
+    const generationAlgorithm = generationState.status === "found"
+        ? getGenerationAlgorithm(generationState.id, generationState.generationType)
+        : null;
+    const generationSettingsValid = generationAlgorithm
+        ? isValidSettings(generationAlgorithm, generationSettings)
+        : false;
     const algorithmTestLoading = algorithmTestState.status === "loading";
 
-    async function saveRandomWalkSettings() {
-        if (!randomWalkSettingsValid || settingsLoadStatus !== "loaded" || algorithmTestLoading) return;
+    async function saveGenerationSettings() {
+        if (!generationAlgorithm || !generationSettingsValid
+            || settingsLoadStatus !== "loaded" || algorithmTestLoading) return;
 
         setSettingsSaveStatus("saving");
         try {
@@ -222,7 +226,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
 
             await setDoc(
                 doc(db, `users/${uid}/projects/${projectName}/gen-settings/settings`),
-                parseRandomWalkSettings(randomWalkSettings),
+                parseSettings(generationAlgorithm, generationSettings),
                 { merge: true },
             );
             setSettingsSaveStatus("saved");
@@ -231,23 +235,24 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
         }
     }
 
-    async function testRandomWalkAlgorithm() {
-        if (!randomWalkSettingsValid || settingsLoadStatus !== "loaded" || algorithmTestLoading) return;
+    async function testGenerationAlgorithm() {
+        if (!generationAlgorithm || !generationSettingsValid
+            || settingsLoadStatus !== "loaded" || algorithmTestLoading) return;
 
-        const settings = parseRandomWalkSettings(randomWalkSettings);
+        const settings = parseSettings(generationAlgorithm, generationSettings);
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 120_000);
         setAlgorithmTestState({ status: "loading" });
 
         try {
-            const response = await fetch(RANDOM_WALK_API_URL + "/api/v1/generate", {
+            const response = await fetch(GENERATOR_API_URL + "/api/v1/generate", {
                 method: "POST",
                 headers: {
                     Accept: "application/json",
                     "Content-Type": "application/json",
                 },
                 body: JSON.stringify({
-                    algorithm: "random_walk",
+                    algorithm: generationAlgorithm.id,
                     settings,
                 }),
                 signal: controller.signal,
@@ -276,7 +281,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
                 );
             }
 
-            if (!isValidRandomWalkResponse(data, settings)) {
+            if (!isValidGeneratorResponse(data, generationAlgorithm, settings)) {
                 throw new Error("The generator response did not contain a valid dungeon map.");
             }
 
@@ -317,10 +322,6 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
                 : generationState.status === "error"
                     ? "Unable to load generation type"
                     : generationType.name ?? generationState.id;
-    const SettingsComponent = generationState.status === "found"
-        ? getSettingsComponent(generationState.id, generationType)
-        : null;
-
     return (
         <div className="w-full flex flex-col items-center gap-6 p-10">
             <Card className="w-full max-w-xl p-5">
@@ -336,64 +337,62 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
                 <CardContent>
                     {generationState.status === "loading" ? (
                         <CardDescription>Loading settings…</CardDescription>
-                    ) : SettingsComponent ? (
+                    ) : generationAlgorithm ? (
                         <>
-                            <SettingsComponent
+                            <GenerationAlgorithmSettings
+                                algorithm={generationAlgorithm}
                                 generationType={generationType}
-                                projectName={projectName}
-                                values={randomWalkSettings}
+                                values={generationSettings}
                                 onChange={(values) => {
-                                    setRandomWalkSettings(values);
+                                    setGenerationSettings(values);
                                     setSettingsSaveStatus("idle");
                                     setAlgorithmTestState({ status: "idle" });
                                 }}
                                 disabled={settingsLoadStatus !== "loaded" || algorithmTestLoading}
                             />
-                            {SettingsComponent === RandomWalkSettings && (
-                                <div className="mt-6 flex flex-col items-start gap-3">
-                                    {settingsLoadStatus === "loading" && (
-                                        <CardDescription>Loading saved settings…</CardDescription>
-                                    )}
-                                    {settingsLoadStatus === "error" && (
-                                        <CardDescription role="alert">
-                                            Unable to load saved settings. Please try again.
-                                        </CardDescription>
-                                    )}
-                                    <div className="flex flex-wrap items-center gap-3">
-                                        <Button
-                                            disabled={!randomWalkSettingsValid || settingsLoadStatus !== "loaded" || settingsSaveStatus === "saving" || algorithmTestLoading}
-                                            onClick={saveRandomWalkSettings}
-                                        >
-                                            {settingsSaveStatus === "saving" ? "Saving…" : "Save"}
-                                        </Button>
-                                        <Button
-                                            variant="outline"
-                                            disabled={!randomWalkSettingsValid || settingsLoadStatus !== "loaded" || settingsSaveStatus === "saving" || algorithmTestLoading}
-                                            onClick={testRandomWalkAlgorithm}
-                                        >
-                                            {algorithmTestLoading ? (
-                                                <>
-                                                    <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                                                    Generating…
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <Play className="size-4" aria-hidden="true" />
-                                                    Test algorithm
-                                                </>
-                                            )}
-                                        </Button>
-                                    </div>
-                                    {settingsSaveStatus === "saved" && (
-                                        <CardDescription role="status">Settings saved.</CardDescription>
-                                    )}
-                                    {settingsSaveStatus === "error" && (
-                                        <CardDescription role="alert">
-                                            Unable to save settings. Please try again.
-                                        </CardDescription>
-                                    )}
+                            <div className="mt-6 flex flex-col items-start gap-3">
+                                {settingsLoadStatus === "loading" && (
+                                    <CardDescription>Loading saved settings…</CardDescription>
+                                )}
+                                {settingsLoadStatus === "error" && (
+                                    <CardDescription role="alert">
+                                        Unable to load saved settings. Please try again.
+                                    </CardDescription>
+                                )}
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <Button
+                                        disabled={!generationSettingsValid || settingsLoadStatus !== "loaded" || settingsSaveStatus === "saving" || algorithmTestLoading}
+                                        onClick={saveGenerationSettings}
+                                    >
+                                        {settingsSaveStatus === "saving" ? "Saving…" : "Save"}
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        disabled={!generationSettingsValid || settingsLoadStatus !== "loaded" || settingsSaveStatus === "saving" || algorithmTestLoading}
+                                        onClick={testGenerationAlgorithm}
+                                    >
+                                        {algorithmTestLoading ? (
+                                            <>
+                                                <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                                                Generating…
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Play className="size-4" aria-hidden="true" />
+                                                Test algorithm
+                                            </>
+                                        )}
+                                    </Button>
                                 </div>
-                            )}
+                                {settingsSaveStatus === "saved" && (
+                                    <CardDescription role="status">Settings saved.</CardDescription>
+                                )}
+                                {settingsSaveStatus === "error" && (
+                                    <CardDescription role="alert">
+                                        Unable to save settings. Please try again.
+                                    </CardDescription>
+                                )}
+                            </div>
                         </>
                     ) : (
                         <CardDescription>
@@ -402,7 +401,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
                     )}
                 </CardContent>
             </Card>
-            {SettingsComponent === RandomWalkSettings && (
+            {generationAlgorithm && (
                 <Card className="w-full max-w-3xl p-5">
                     <CardHeader>
                         <CardTitle>Output</CardTitle>
