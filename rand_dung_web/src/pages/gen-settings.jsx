@@ -63,7 +63,7 @@ function isValidGeneratorResponse(data, algorithm, expectedSettings) {
         && row.every((cell) => cell === 0 || cell === 1));
 }
 
-function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
+function GenerationSettingsContent({ projectId, selectedGenerationTypeId }) {
     const [projectState, setProjectState] = useState({ status: "loading" });
     const [generationState, setGenerationState] = useState({ status: "loading" });
     const [generationSettings, setGenerationSettings] = useState({});
@@ -82,7 +82,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
             }
 
             try {
-                const projectSnapshot = await getDoc(doc(db, `users/${uid}/projects/${projectName}`));
+                const projectSnapshot = await getDoc(doc(db, `projects/${projectId}`));
                 if (active) {
                     setProjectState(projectSnapshot.exists()
                         ? { status: "found", project: projectSnapshot.data() }
@@ -97,7 +97,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
         return () => {
             active = false;
         };
-    }, [projectName]);
+    }, [projectId]);
 
     useEffect(() => {
         if (projectState.status !== "found") return undefined;
@@ -187,7 +187,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
                 if (!uid) throw new Error("No signed-in user");
 
                 const settingsSnapshot = await getDoc(
-                    doc(db, `users/${uid}/projects/${projectName}/gen-settings/settings`),
+                    doc(db, `projects/${projectId}/gen-settings/settings`),
                 );
                 const settings = settingsSnapshot.exists() ? settingsSnapshot.data() : {};
 
@@ -205,7 +205,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
         return () => {
             active = false;
         };
-    }, [generationState, projectName]);
+    }, [generationState, projectId]);
 
     const generationAlgorithm = generationState.status === "found"
         ? getGenerationAlgorithm(generationState.id, generationState.generationType)
@@ -225,7 +225,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
             if (!uid) throw new Error("No signed-in user");
 
             await setDoc(
-                doc(db, `users/${uid}/projects/${projectName}/gen-settings/settings`),
+                doc(db, `projects/${projectId}/gen-settings/settings`),
                 parseSettings(generationAlgorithm, generationSettings),
                 { merge: true },
             );
@@ -305,7 +305,7 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
     }
 
     const project = projectState.project;
-    const projectTitle = project?.title ?? projectName;
+    const projectTitle = project?.title ?? projectId;
     const projectDescription = projectState.status === "loading"
         ? "Loading project…"
         : projectState.status === "error"
@@ -474,17 +474,17 @@ function GenerationSettingsContent({ projectName, selectedGenerationTypeId }) {
 export function GenerationSettings({ user, authLoading }) {
     const [searchParams] = useSearchParams();
     const location = useLocation();
-    const projectName = searchParams.get("project");
+    const projectId = searchParams.get("project");
     const selectedGenerationTypeId = location.state?.generationTypeId;
 
-    if (!projectName?.trim()) {
+    if (!projectId?.trim()) {
         return <Navigate to="/dashboard" replace />;
     }
 
     return (
         <RequireVerifiedUser user={user} authLoading={authLoading}>
             <GenerationSettingsContent
-                projectName={projectName}
+                projectId={projectId}
                 selectedGenerationTypeId={selectedGenerationTypeId}
             />
         </RequireVerifiedUser>
